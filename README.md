@@ -59,8 +59,8 @@ you *which app is the problem* and helps you act before the spinning beachball.
 ## Install
 
 ```bash
-git clone https://github.com/<your-username>/memory-guard.git
-cd memory-guard
+git clone https://github.com/TomGranot/mac-memory-guard.git
+cd mac-memory-guard
 ./install.sh
 ```
 
