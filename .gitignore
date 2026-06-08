@@ -1,0 +1,6 @@
+# Runtime artifacts
+*.log
+*.scpt
+
+# macOS
+.DS_Store
