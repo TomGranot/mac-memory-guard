@@ -99,14 +99,15 @@ Edit the config block at the top of `memory-guard.sh`, then re-run
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `FREE_PCT_WARN` | `15` | Alert when system-wide free memory ≤ this % |
-| `SWAP_USED_WARN_MB` | `2048` | …OR when swap used ≥ this many MB |
+| `PRESSURE_LEVEL_WARN` | `2` | Alert at this macOS pressure level or above: `2` = warning (yellow), `4` = critical (red) only |
+| `FREE_PCT_FLOOR` | `8` | Backstop for old macOS without the pressure sysctl: alert if free memory ≤ this % |
 | `TOP_N` | `4` | How many hog apps to list |
 | `COOLDOWN_SECS` | `120` | Minimum seconds between alerts (anti-nag) |
 | `ENABLE_PURGE` | `1` | Offer "free inactive memory" in the alert |
 
-Fires too late (screen already stuttering)? Raise `FREE_PCT_WARN` to ~20–25.
-Too eager? Lower it.
+Too eager (fires while things still feel fine)? Set `PRESSURE_LEVEL_WARN=4` to
+alert only at critical/red pressure. Free RAM % and swap are intentionally **not**
+triggers — on Apple Silicon both look alarming during perfectly healthy use.
 
 ## Optional: enable the "Free inactive memory" action
 
@@ -124,9 +125,11 @@ quitting the hog apps is the real win anyway.
 ## How it works
 
 1. A `launchd` agent (`com.memoryguard.agent`) runs the script every 30 s.
-2. The script reads **free memory %** from `memory_pressure` and **swap used**
-   from `sysctl vm.swapusage`. If neither crosses a threshold, it exits silently.
-3. When a threshold *is* crossed (and the cooldown has elapsed), it builds the
+2. The script reads macOS's **memory-pressure level** from
+   `sysctl kern.memorystatus_vm_pressure_level` (the same green/yellow/red signal
+   as Activity Monitor). At normal/green it exits silently. Free RAM % and swap
+   are read for display only — never as triggers.
+3. When pressure reaches warning/critical (and the cooldown has elapsed), it builds the
    top-app list by summing each process's RSS per `.app` bundle, restricted to
    user-facing apps under `/Applications` and `/Users`.
 4. It shows a single-selection AppleScript dialog. You quit apps one at a time;
@@ -141,7 +144,7 @@ quitting the hog apps is the real win anyway.
   Force one with `--test`.
 - **"Quit it" doesn't close the app.** Grant Automation permission in
   *System Settings → Privacy & Security → Automation*.
-- **It nags too often / too rarely.** Tune `COOLDOWN_SECS` and `FREE_PCT_WARN`.
+- **It fires too often.** Set `PRESSURE_LEVEL_WARN=4` (critical only) and/or raise `COOLDOWN_SECS`.
 - **Check the log:** `~/.local/share/memory-guard/memory-guard.log` (empty during healthy silent runs).
 
 ## Uninstall

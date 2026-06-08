@@ -17,9 +17,18 @@
 set -u
 
 # ----------------------------- configuration --------------------------------
-# Trigger the alert when EITHER condition is true:
-FREE_PCT_WARN=15        # system-wide free memory percentage at/below this
-SWAP_USED_WARN_MB=2048  # OR swap used (MB) at/above this
+# The trigger is macOS's OWN memory-pressure level — the green/yellow/red signal
+# behind Activity Monitor's "Memory Pressure" graph (kern.memorystatus_vm_pressure_level):
+#   1 = normal (green)   2 = warning (yellow)   4 = critical (red)
+# Fire at this level or above. 2 = warn early; 4 = only when truly critical.
+# NOTE: free RAM % and absolute swap are NOT used as triggers — both look
+# "scary" during totally healthy operation on Apple Silicon. They're shown for
+# context only.
+PRESSURE_LEVEL_WARN=2
+
+# Safety backstop for old macOS where the sysctl is missing: fire if free memory
+# drops at/below this %. Kept very low so it never fires during normal use.
+FREE_PCT_FLOOR=8
 
 TOP_N=4                 # how many hog apps to list
 COOLDOWN_SECS=120       # minimum seconds between alerts (avoid nagging)
@@ -40,9 +49,19 @@ fi
 trap 'rmdir "$LOCK_DIR" 2>/dev/null; rm -f "$CAND_FILE" 2>/dev/null' EXIT
 
 # --- read current pressure --------------------------------------------------
-# Sets globals free_pct and swap_used_mb. Re-callable so the dialog can show
-# live numbers as you quit apps.
+# Sets globals: pressure_level (1/2/4), pressure_state (word), free_pct,
+# swap_used_mb. Re-callable so the dialog can show live numbers as you quit apps.
 read_stats() {
+  # THE trigger signal — macOS's own pressure level.
+  pressure_level=$(/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)
+  case "$pressure_level" in
+    4) pressure_state="Critical" ;;
+    2) pressure_state="Warning" ;;
+    1) pressure_state="Normal" ;;
+    *) pressure_level=0; pressure_state="Unknown" ;;   # sysctl missing → use backstop
+  esac
+
+  # Context only (not triggers):
   free_pct=$(/usr/bin/memory_pressure 2>/dev/null \
     | awk -F': ' '/free percentage/ {gsub(/%/,"",$2); print $2+0}')
   [ -z "$free_pct" ] && free_pct=100
@@ -83,8 +102,10 @@ human_mb() { # KB -> human string
 }
 
 print_status() {
-  echo "Free memory:  ${free_pct}%"
-  echo "Swap used:    ${swap_used_mb} MB"
+  echo "Pressure:     ${pressure_state} (level ${pressure_level})"
+  echo "Free memory:  ${free_pct}%   (context only)"
+  echo "Swap used:    ${swap_used_mb} MB   (context only)"
+  echo "Would alert:  $([ "$pressure_level" -ge "$PRESSURE_LEVEL_WARN" ] && echo yes || echo no)"
   echo "Top apps:"
   build_candidates
   while IFS=$'\t' read -r kb app pids; do
@@ -98,15 +119,19 @@ if [ "$MODE" = "--status" ]; then
 fi
 
 # --- decide whether to alert ------------------------------------------------
+# Trigger on macOS's real pressure level; free-% backstop only if sysctl missing.
 danger=0
 if [ "$MODE" = "--test" ]; then
   danger=1
-else
-  if [ "$free_pct" -le "$FREE_PCT_WARN" ] || [ "$swap_used_mb" -ge "$SWAP_USED_WARN_MB" ]; then
-    danger=1
-  fi
+elif [ "$pressure_level" -ge "$PRESSURE_LEVEL_WARN" ]; then
+  danger=1
+elif [ "$pressure_level" -eq 0 ] && [ "$free_pct" -le "$FREE_PCT_FLOOR" ]; then
+  danger=1   # sysctl unavailable → fall back to a very low free-memory floor
 fi
 [ "$danger" -eq 0 ] && exit 0
+
+# log why we fired (launchd captures stdout to the log) for later diagnosis
+echo "$(date '+%Y-%m-%d %H:%M:%S') alert: pressure=${pressure_state}(${pressure_level}) free=${free_pct}% swap=${swap_used_mb}MB"
 
 # cooldown (skipped in --test)
 if [ "$MODE" != "--test" ] && [ -f "$LAST_FILE" ]; then
@@ -161,7 +186,7 @@ while : ; do
   done < "$CAND_FILE"
   [ "$app_count" -eq 0 ] && break   # nothing left to quit
 
-  prompt="⚠️ Memory is getting tight.
+  prompt="⚠️ Memory pressure: ${pressure_state}.
 
 Free memory: ${free_pct}%    Swap: ${swap_used_mb} MB
 
